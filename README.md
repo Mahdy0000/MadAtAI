@@ -128,4 +128,4 @@ Swappable parts (all chosen in `agents/config.toml` or on the command line):
 
 ## License
 
-No license file yet. Add one (MIT is typical) before the final submission.
+MIT. See [LICENSE](LICENSE).
