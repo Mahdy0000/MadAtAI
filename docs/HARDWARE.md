@@ -32,8 +32,15 @@ navigator and safety code runs against both.
 | `GET /stream` | MJPEG | Optional. Not used by the agents; it is there so you can aim the camera from a browser |
 
 Values that are wrong in a way the laptop can detect are reported, not guessed: a non-JPEG frame, a
-non-numeric distance, a `/status` that is not JSON, and an unreachable address each produce one clear line
-naming the URL and what to check.
+non-numeric distance, a `/status` that is not JSON, an HTTP error and an unreachable address each produce
+one clear line naming the URL and what to check.
+
+A read that fails at the network level is retried twice (after 0.1 s and 0.25 s) before the laptop gives
+up, because one dropped packet over Wi-Fi should cost a retry, not the run. Every endpoint is idempotent
+(set the speeds, stop, read a frame), so a retry cannot double a command. If the robot is really gone, the
+run ends with one line - `robot error: cannot reach the robot at ...` - and the live page shows `failed`
+instead of staying on `running`. A single unreadable distance reading does not end anything: the navigator
+drives on as if nothing is in range and says so once.
 
 ## 3. Timing budget
 

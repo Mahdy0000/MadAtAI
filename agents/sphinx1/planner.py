@@ -2,8 +2,11 @@
 
 1. decompose(): LLM turns the task into a structured goal. If the LLM is unavailable or
    returns junk, a rule-based parser (small Arabic/English vocabulary) takes over.
-2. review(): every tick it approves or vetoes the navigator's proposal. It stops endless
-   spinning (forces exploring), and demands repeated arrival proposals before it declares success.
+2. review(): every tick it approves or vetoes the navigator's proposal. It alternates two things:
+   scan in place for a while (approving spins), then move to a new spot (vetoing spins so the
+   navigator explores). Getting that alternation wrong is what made the old version drive in
+   circles and never look around; see the note in review(). It also demands repeated arrival
+   proposals before it declares success.
 """
 from __future__ import annotations
 
@@ -102,7 +105,16 @@ class PlannerAgent:
         return goal
 
     def review(self) -> dict:
-        """Read the navigator's proposal and answer approve / veto."""
+        """Read the navigator's proposal and answer approve / veto.
+
+        The search is a two-step cycle: scan in place until the target turns up (approve spins),
+        then move to a new spot (veto spins, so the navigator explores). A move burst has to end
+        before the next scan starts, and the scan counter must start from zero then: the old code
+        counted the spins *inside* a move burst as search turns and reset the counter at the same
+        time it started a burst, so once a burst began every following spin immediately started
+        another one. The robot then drove forward for the rest of the run and never looked around,
+        which is why 5 of 40 simulator layouts never reached the target.
+        """
         for m in self.bus.receive(self.name, "observation"):
             self.last_obs = m.data
         props = self.bus.receive(self.name, "proposal")
@@ -111,7 +123,6 @@ class PlannerAgent:
         p, s, c = props[-1].data, self.state, self.cfg
         action = p["action"]
         s.arrive_streak = s.arrive_streak + 1 if action == "arrived" else 0
-        s.search_turns = s.search_turns + 1 if action == "spin" else (0 if action in ("approach", "turn") else s.search_turns)
 
         if action == "arrived":
             if s.arrive_streak >= c.confirm_arrivals and self.last_obs.get("seen"):
@@ -120,12 +131,19 @@ class PlannerAgent:
                 return self._approve()
             return self._veto("hold", f"arrival {s.arrive_streak}/{c.confirm_arrivals}: look once more before declaring success")
         if action == "spin":
-            if s.explore_left > 0:
+            if s.explore_left > 0:                    # a move burst is still running: keep moving
                 s.explore_left -= 1
-                return self._veto("explore", "exploring instead of spinning")
+                if s.explore_left == 0:
+                    s.search_turns = 0                # the next scan is a fresh one, not a continuation
+                return self._veto("explore", "still moving to the next spot")
+            s.search_turns += 1
             if s.search_turns > c.max_search_turns:
-                s.search_turns, s.explore_left = 0, 20
+                s.search_turns, s.explore_left = 0, c.explore_steps
                 return self._veto("explore", f"scanned {c.max_search_turns} turns without finding it, moving to a new spot")
+            return self._approve()
+        # Approach, turn, avoid or hold: the target is in play or we are getting out of trouble,
+        # so the next scan starts counting from zero.
+        s.search_turns = 0
         return self._approve()
 
     def _approve(self) -> dict:

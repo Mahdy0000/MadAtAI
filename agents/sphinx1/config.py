@@ -44,6 +44,7 @@ class NavigatorCfg:
 @dataclass
 class PlannerCfg:
     max_search_turns: int = 12
+    explore_steps: int = 20      # steps of moving to a new spot between two scans
     confirm_arrivals: int = 2
 
 

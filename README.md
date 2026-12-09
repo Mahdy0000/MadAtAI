@@ -66,6 +66,8 @@ One tick of the loop, in order:
 4. **Safety guard** checks the approved command against its limits, then it reaches the motors.
 5. Repeat until the planner declares the task done or the steps run out.
 
+How the search works: the planner alternates **scanning** (spin in place until the target appears) and **moving to a new spot** (veto the spin so the navigator drives on). The navigator drives straight, backs off and turns when something is in front, and if the target stops looking any bigger while it is driving at it, it sidesteps instead of pushing. Those three rules are what took the simulator from 35 of 40 layouts to all 40.
+
 Every message goes over an in-process message bus, and the transcript you see in the terminal is that bus. In the live demo there is a fifth voice: a **council** where Planner, Vision, Navigator and Safety each talk on their own model, in short rounds, streamed to a web page. The council explains and challenges decisions; it never sends motor commands.
 
 ## Commands
@@ -119,8 +121,8 @@ Keep the four council models loaded at once so turns do not wait for swaps: `set
 
 | Part | Status |
 | --- | --- |
-| Agent loop, simulator, tests | **Works.** 58 tests, all passing. CI runs them on Python 3.12 on every push to `main` (`.github/workflows/tests.yml`). |
-| Simulator reach rate | **Measured.** 35 of 40 layouts (`--seed 1..40`) reach the target within 300 steps; 5 time out. `python -m sphinx1.sweep` re-measures it. |
+| Agent loop, simulator, tests | **Works.** 78 tests, all passing. CI runs them on Python 3.12 on every push to `main` (`.github/workflows/tests.yml`). |
+| Simulator reach rate | **Measured.** All 40 documented layouts (`--seed 1..40`) reach the target within 300 steps; the median run needs 69. On a wider sample, 388 of 400. `python -m sphinx1.sweep` re-measures it. |
 | Arabic and English task parsing | **Works** with the rule-based parser (tested). With a real model, untested on a wide range of phrasing. |
 | Safety guard | **Works and tested**: speed clamp, drive-time clamp, forward refused next to an obstacle, backing up allowed, unreadable sensor does not block. |
 | Real-robot path over HTTP | **Works and tested** against a fake robot that speaks the documented firmware API, with a fake model in place of the real one (`tests/test_end_to_end_fake_robot.py`). |
@@ -168,7 +170,7 @@ Different hardware does not need changes to the agents: write another `Robot` su
 | `agents/sphinx1/council.py`, `streaming.py`, `demo.py`, `webui.py` | The four-voice live demo and its web page |
 | `agents/sphinx1/bus.py`, `runner.py`, `config.py`, `__main__.py` | Message bus, wiring, config, CLI |
 | `agents/sphinx1/sweep.py` | The 40-layout simulator sweep |
-| `agents/tests/` | 58 tests: agents, council, safety, hardware contract, CLI, end to end on a fake robot |
+| `agents/tests/` | 78 tests: agents, council, safety, hardware contract, CLI, end to end on a fake robot, and what happens when things go wrong |
 | `firmware/sphinx1_cam/` | ESP32-CAM Arduino sketch and `config.h` (Wi-Fi, pins, failsafe) |
 | `firmware/README.md` | Exact flashing steps and the hardware bring-up checklist |
 | `docs/HARDWARE.md` | The robot contract: what the laptop needs, what an integrator must provide |
@@ -179,10 +181,12 @@ Different hardware does not need changes to the agents: write another `Robot` su
 
 | What you see | What it means | What to do |
 | --- | --- | --- |
-| `SUCCESS` but the target is never found (always `max steps reached`) | That layout is hard for the current navigator: 5 of 40 seeds fail | Try another `--seed`. This is a known limit, not a crash |
+| `SUCCESS` but the target is never found (always `max steps reached`) | The robot got wedged somewhere the forward sensor could not see and never found its way out: about 3 of every 100 layouts | Try another `--seed`, or `--max-steps 400` for the slowest ones. A known limit of one forward sensor, not a crash |
 | `note: Ollama is not reachable at ...` | Ollama is not running | Open the Ollama app or run `ollama serve`, then run again |
 | `note: ... the model X is not installed` | That model is not pulled | `ollama pull X` |
 | `fallback line (model unavailable)` in the live page | A council model is down or missing | `ollama list` shows what you have. The demo continues without it |
+| `note: could not read the distance sensor (...)` | One sensor read failed; the robot drives on as if nothing is in range | Check the wiring if it repeats every step. The run is not stopped by one bad read |
+| The run ends with `FAILED: robot error: cannot reach the robot ...` | The robot or the Wi-Fi went away mid-run | The page says `failed`, not `running`. Check power, same Wi-Fi, address. Every read is retried twice first, so one dropped packet does not end a run |
 | `error: vision.backend='vlm' looks at real camera frames...` | `--vision vlm` was used with the simulator | Add `--robot http --url ...`, or use `--vision sim` |
 | `error: cannot reach the robot at ...` | The laptop cannot see the robot | Same Wi-Fi? Right IP (it prints on the robot's serial monitor)? Robot powered? |
 | `error: no config file at ...` | `--config` points at a file that is not there | Use the default `config.toml`, run from `agents/` |

@@ -80,6 +80,7 @@ class Hub:
             for q in self.subs:
                 q.put(ev)
 
+    def reset(self): self._push({"type": "reset"})
     def round(self, topic, n): self._push({"type": "round", "topic": topic, "n": n})
     def start(self, agent, model): self._push({"type": "start", "agent": agent, "model": model})
     def token(self, agent, text): self._push({"type": "token", "agent": agent, "text": text})
@@ -161,8 +162,11 @@ def serve(hub: Hub, port: int, on_run) -> ThreadingHTTPServer:
 
             def runner():
                 try:
-                    hub._push({"type": "reset"})
+                    hub.reset()
                     on_run(task, 1)
+                except Exception as e:  # a run that dies must not leave the page saying "running"
+                    hub.note(f"the run stopped with an error: {type(e).__name__}: {e}")
+                    hub.finished(False)
                 finally:
                     busy.release()
 

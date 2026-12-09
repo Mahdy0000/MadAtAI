@@ -97,7 +97,8 @@ def run_demo(task: str, cfg: Config, sinks: list, seed: int = 1) -> RunResult:
     steps, reason = 0, "max steps reached"
     try:
         for steps in range(1, cfg.run.max_steps + 1):
-            det = vision.step(robot.get_frame())
+            frame = robot.get_frame()      # one camera fetch per step, shared by vision and the council
+            det = vision.step(frame)
             prop = nav.propose()
             rev = planner.review()
             cmd = nav.act()
@@ -122,14 +123,16 @@ def run_demo(task: str, cfg: Config, sinks: list, seed: int = 1) -> RunResult:
                 f = {"task": task, "target": goal.get("target_en"), "step": steps, "seen": det.seen, "bearing": round(det.bearing, 2),
                      "size": round(det.size, 2), "distance": f"{nav.distance:.0f}" if nav.distance < 1e6 else "no echo", "action": prop.get("action"), "why": prop.get("why"),
                      "planner_ruling": ("approved" if rev.get("approved") else f"vetoed ({rev.get('replacement')})") if rev else "none"}
-                frame = robot.get_frame().jpeg if topic != "plan" else None
-                if frame:
-                    f["frame"] = frame
+                if topic != "plan" and frame.jpeg:
+                    f["frame"] = frame.jpeg
                 council.discuss(topic, f, ar)
                 last_round = steps
             if planner.state.done:
                 reason = "target reached"
                 break
+    except (RobotError, OSError) as e:  # the robot went away mid-demo: say it, keep the page honest
+        reason = f"robot error: {e}"
+        emit("note", reason)
     finally:
         try:
             robot.stop()

@@ -33,6 +33,7 @@ sensor_max_age_s = 0.3        # reuse the last distance reading for this long be
 
 [planner]
 max_search_turns = 12         # spin-in-place proposals before the planner forces exploring forward
+explore_steps = 20            # steps of moving to a new spot between two scans
 confirm_arrivals = 2          # consecutive arrival proposals needed before the task is done
 
 [run]

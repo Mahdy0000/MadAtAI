@@ -7,8 +7,9 @@ changing the contract document (or the other way round).
 """
 import json
 import threading
+import time
 import unittest
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from sphinx1.robot import NO_ECHO, HTTPRobot, RobotError
@@ -151,3 +152,95 @@ class ContractFailureTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FlakyFirmware(BaseHTTPRequestHandler):
+    """Drops the first `failures` connections, then answers like the real firmware."""
+
+    failures = 1
+    seen = 0
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        type(self).seen += 1
+        if type(self).seen <= type(self).failures:
+            self.close_connection = True
+            return
+        body = b"42.5"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class SlowFirmware(BaseHTTPRequestHandler):
+    """Answers, but far too late."""
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        time.sleep(0.4)
+        body = b"42.5"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except OSError:
+            pass
+
+
+class BrokenFirmware(BaseHTTPRequestHandler):
+    """Answers every request with HTTP 500."""
+
+    hits = 0
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        type(self).hits += 1
+        self.send_error(500)
+
+
+class NetworkTroubleTests(unittest.TestCase):
+    """A Wi-Fi hiccup must cost a retry, not the run; a robot that is really gone must say so."""
+
+    def serve(self, handler):
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        return f"http://127.0.0.1:{srv.server_port}"
+
+    def test_a_dropped_connection_is_retried_and_then_works(self):
+        FlakyFirmware.seen, FlakyFirmware.failures = 0, 1
+        robot = HTTPRobot(self.serve(FlakyFirmware), timeout=2)
+        self.assertAlmostEqual(robot.distance_cm(), 42.5)
+        self.assertEqual(FlakyFirmware.seen, 2)          # one failure, one retry
+
+    def test_retries_are_bounded_and_end_in_a_readable_error(self):
+        FlakyFirmware.seen, FlakyFirmware.failures = 0, 99
+        robot = HTTPRobot(self.serve(FlakyFirmware), timeout=2, retries=1)
+        with self.assertRaises(RobotError) as cm:
+            robot.distance_cm()
+        self.assertIn("cannot reach the robot", str(cm.exception))
+        self.assertEqual(FlakyFirmware.seen, 2)          # the first try and one retry, then stop
+
+    def test_a_timeout_is_reported_as_unreachable_not_as_a_crash(self):
+        robot = HTTPRobot(self.serve(SlowFirmware), timeout=0.1, retries=0)
+        with self.assertRaises(RobotError) as cm:
+            robot.distance_cm()
+        self.assertIn("cannot reach the robot", str(cm.exception))
+        self.assertIn("same Wi-Fi", str(cm.exception))
+
+    def test_an_http_error_names_the_code_and_is_not_retried(self):
+        BrokenFirmware.hits = 0
+        robot = HTTPRobot(self.serve(BrokenFirmware), timeout=2)
+        with self.assertRaises(RobotError) as cm:
+            robot.ping()
+        self.assertIn("HTTP 500", str(cm.exception))
+        self.assertEqual(BrokenFirmware.hits, 1)

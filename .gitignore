@@ -3,3 +3,6 @@ __pycache__/
 .venv/
 firmware/sphinx1_cam/secrets.h
 *.egg-info/
+
+# coverage output from python -m trace
+*.cover

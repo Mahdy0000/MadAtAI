@@ -130,7 +130,7 @@ def run(task: str, cfg: Config, robot: Robot | None = None, seed: int = 1, verbo
             if team.planner.state.done:
                 reason = "target reached"
                 break
-    except RobotError as e:  # the link to the robot died mid-run: say so, do not pretend it worked
+    except (RobotError, OSError) as e:  # the link to the robot died mid-run: say so, do not pretend it worked
         reason = f"robot error: {e}"
         (note or _stderr_note)(reason)
     finally:

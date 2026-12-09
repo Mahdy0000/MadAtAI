@@ -28,6 +28,7 @@ import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
+from http.client import HTTPException
 
 NO_ECHO = float("inf")
 JPEG_SOI = b"\xff\xd8"
@@ -60,20 +61,47 @@ class Robot(ABC):
 
 
 class HTTPRobot(Robot):
-    def __init__(self, base_url: str, timeout: float = 3.0):
+    """The real robot. Every call is one HTTP GET; every failure becomes a RobotError with a
+    sentence a person can act on.
+
+    Reads are retried twice with a short backoff before giving up: a Wi-Fi hiccup on a robot
+    that is otherwise fine should cost 0.3 s, not the rest of the run. Every endpoint is
+    idempotent (set the wheel speeds, stop, read a frame), so a retry cannot double a command.
+    """
+
+    RETRIES = 2                 # extra attempts for one call that failed at the network level
+    BACKOFF_S = (0.1, 0.25)     # pause before attempt 2 and attempt 3
+
+    def __init__(self, base_url: str, timeout: float = 3.0, retries: int | None = None):
         self.base = base_url.rstrip("/")
         self.timeout = timeout
+        self.retries = self.RETRIES if retries is None else retries
 
     def _get(self, path: str) -> bytes:
-        try:
-            with urllib.request.urlopen(self.base + path, timeout=self.timeout) as r:
-                return r.read()
-        except urllib.error.URLError as e:
-            raise RobotError(
-                f"cannot reach the robot at {self.base}{path} ({e.reason}). Check that the robot is powered, "
-                f"that the laptop and the robot are on the same Wi-Fi, and that the address printed on the "
-                f"robot's serial monitor matches --url"
-            ) from e
+        """One endpoint, retried on network failures. Raises RobotError when it still cannot."""
+        import time
+
+        attempts = self.retries + 1
+        last: Exception | None = None
+        for attempt in range(attempts):
+            if attempt:
+                time.sleep(self.BACKOFF_S[min(attempt - 1, len(self.BACKOFF_S) - 1)])
+            try:
+                with urllib.request.urlopen(self.base + path, timeout=self.timeout) as r:
+                    return r.read()
+            except urllib.error.HTTPError as e:      # the robot answered, and said no
+                raise RobotError(
+                    f"{self.base}{path} answered HTTP {e.code}. Check that the address is the robot and that "
+                    f"its firmware is the one in firmware/sphinx1_cam"
+                ) from e
+            except (urllib.error.URLError, OSError, HTTPException) as e:   # no answer: refused, timed out, connection dropped
+                last = e
+        reason = getattr(last, "reason", last)
+        raise RobotError(
+            f"cannot reach the robot at {self.base}{path} ({reason}). Check that the robot is powered, "
+            f"that the laptop and the robot are on the same Wi-Fi, and that the address printed on the "
+            f"robot's serial monitor matches --url"
+        ) from last
 
     def ping(self) -> dict:
         """Ask the robot for /status. Raises RobotError if it does not answer like the firmware does."""
