@@ -15,11 +15,8 @@ import webbrowser
 from .bus import Bus
 from .config import Config, load_config
 from .council import ORDER, Council
-from .llm import make_llm
-from .navigator import NavigatorAgent
-from .planner import PlannerAgent
-from .runner import RunResult, make_robot
-from .vision import VisionAgent, make_detector
+from .robot import RobotError
+from .runner import RunResult, build_team
 
 COLORS = {"planner": "\033[96m", "vision": "\033[92m", "navigator": "\033[93m", "safety": "\033[91m"}
 RESET, DIM = "\033[0m", "\033[2m"
@@ -46,6 +43,9 @@ class ConsoleSink:
 
     def event(self, text):
         print(f"{DIM}{text}{RESET}", flush=True)
+
+    def finished(self, ok):
+        print(f"{DIM}finished: {'success' if ok else 'failed'}{RESET}", flush=True)
 
 
 def preflight(cfg: Config, sinks: list) -> bool:
@@ -78,11 +78,13 @@ def run_demo(task: str, cfg: Config, sinks: list, seed: int = 1) -> RunResult:
 
     preflight(cfg, sinks)
     bus = Bus()
-    robot = make_robot(cfg, seed)
-    llm = make_llm(cfg.llm)
-    planner = PlannerAgent(bus, llm, cfg.planner)
-    vision = VisionAgent(bus, make_detector(cfg.vision, llm), cfg.vision)
-    nav = NavigatorAgent(bus, robot, cfg.navigator, cfg.robot.step_s)
+    try:
+        team = build_team(cfg, bus, seed=seed, note=lambda text: emit("note", text))
+    except (ValueError, RobotError) as e:  # cannot start: say why instead of half-running
+        emit("note", f"cannot start: {e}")
+        emit("finished", False)
+        return RunResult(False, 0, {}, str(e))
+    robot, planner, vision, nav = team.robot, team.planner, team.vision, team.navigator
     council = Council(bus, cfg.council, sinks)
     cc = cfg.council
 
@@ -102,7 +104,8 @@ def run_demo(task: str, cfg: Config, sinks: list, seed: int = 1) -> RunResult:
             if cfg.council.step_delay_s:
                 time.sleep(cfg.council.step_delay_s)
             if steps % 10 == 1:
-                emit("event", f"step {steps}: {cmd['action']}  dist={nav.distance:.0f}cm  seen={det.seen}")
+                where = "no echo" if nav.distance >= 1e6 else f"{nav.distance:.0f}cm"
+                emit("event", f"step {steps}: {cmd['action']}  dist={where}  seen={det.seen}")
             topic = None
             if planner.state.done:
                 topic = "arrived"
@@ -130,9 +133,11 @@ def run_demo(task: str, cfg: Config, sinks: list, seed: int = 1) -> RunResult:
     finally:
         try:
             robot.stop()
-        except OSError as e:
+        except (OSError, RobotError) as e:
             emit("note", f"could not send stop ({e}); the robot's own failsafe stops it within 0.6 s")
-    res = RunResult(planner.state.done, steps, goal, reason)
+    res = RunResult(planner.state.done, steps, goal, reason, len(robot.vetoes))
+    if res.safety_vetoes:
+        emit("event", f"safety refused {res.safety_vetoes} unsafe command(s) during this run")
     emit("event", f"{'SUCCESS' if res.success else 'FAILED'}: {res.reason} after {res.steps} steps")
     emit("finished", res.success)
     return res

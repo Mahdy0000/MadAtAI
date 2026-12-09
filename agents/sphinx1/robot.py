@@ -1,22 +1,40 @@
-"""Robot interface, the real HTTP robot, and a 2D simulator.
+"""THE HARDWARE SEAM: everything that touches motors, sensors or the camera is behind `Robot`.
 
-Both implement `Robot`, so agents cannot tell them apart.
+The rest of the system (agents, council, web page, tests) only ever sees the `Robot` interface and
+cannot tell the simulator from the real robot. Two implementations ship here:
 
-HTTP API served by firmware/sphinx1_cam:
+- `SimRobot`  the fake one, a 2D simulator. It is what the demo and the tests run on.
+- `HTTPRobot` the real one: a thin client for the ESP32-CAM firmware in firmware/sphinx1_cam.
+
+To run on hardware you do not edit the agents, you point `robot.kind` at the HTTP robot
+(`--robot http --url http://<robot-ip>`). To support different hardware, write another `Robot`
+subclass and add it to `make_robot` in runner.py. The contract an integrator must implement is
+written down in docs/HARDWARE.md.
+
+HTTP API served by firmware/sphinx1_cam (the laptop uses the first four):
+    GET /status             JSON {ip, rssi, uptime_s, distance_cm}  (used by `HTTPRobot.ping`)
     GET /jpg                one JPEG camera frame
-    GET /distance           forward distance in cm (-1 = no echo)
+    GET /distance           forward distance in cm, plain text (-1 = no echo)
     GET /drive?l=..&r=..    motor speeds -255..255 (robot stops by itself if commands stop)
     GET /stop               stop motors
+    GET /stream             MJPEG stream for aiming the camera in a browser
 """
 from __future__ import annotations
 
+import json
 import math
 import random
+import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 
 NO_ECHO = float("inf")
+JPEG_SOI = b"\xff\xd8"
+
+
+class RobotError(RuntimeError):
+    """The robot could not be reached, or answered something the laptop cannot use."""
 
 
 @dataclass
@@ -47,14 +65,39 @@ class HTTPRobot(Robot):
         self.timeout = timeout
 
     def _get(self, path: str) -> bytes:
-        with urllib.request.urlopen(self.base + path, timeout=self.timeout) as r:
-            return r.read()
+        try:
+            with urllib.request.urlopen(self.base + path, timeout=self.timeout) as r:
+                return r.read()
+        except urllib.error.URLError as e:
+            raise RobotError(
+                f"cannot reach the robot at {self.base}{path} ({e.reason}). Check that the robot is powered, "
+                f"that the laptop and the robot are on the same Wi-Fi, and that the address printed on the "
+                f"robot's serial monitor matches --url"
+            ) from e
+
+    def ping(self) -> dict:
+        """Ask the robot for /status. Raises RobotError if it does not answer like the firmware does."""
+        try:
+            raw = self._get("/status")
+        except RobotError:
+            raise
+        try:
+            return json.loads(raw.decode("utf-8", "replace"))
+        except json.JSONDecodeError as e:
+            raise RobotError(f"{self.base}/status did not return JSON ({raw[:60]!r}); is that address the robot?") from e
 
     def get_frame(self) -> Frame:
-        return Frame(self._get("/jpg"))
+        jpeg = self._get("/jpg")
+        if not jpeg.startswith(JPEG_SOI):
+            raise RobotError(f"{self.base}/jpg did not return a JPEG frame (got {len(jpeg)} bytes, starting {jpeg[:20]!r})")
+        return Frame(jpeg)
 
     def distance_cm(self) -> float:
-        v = float(self._get("/distance").decode().strip())
+        raw = self._get("/distance").decode("utf-8", "replace").strip()
+        try:
+            v = float(raw)
+        except ValueError as e:
+            raise RobotError(f"{self.base}/distance returned {raw[:40]!r}, expected a number") from e
         return NO_ECHO if v < 0 else v
 
     def drive(self, left: int, right: int, duration_s: float) -> None:

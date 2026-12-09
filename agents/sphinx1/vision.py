@@ -41,7 +41,12 @@ class SimDetector(Detector):
 
 
 class VLMDetector(Detector):
-    """Asks a vision-language model (via the LLM interface) to locate the target in the JPEG."""
+    """Asks a vision-language model (via the LLM interface) to locate the target in the JPEG.
+
+    A model that times out, goes down mid-run or answers garbage is not allowed to kill the loop:
+    that frame counts as "not seen" and the failure is reported once, so the robot keeps looking
+    instead of crashing. Silence would hide a broken model, so the note names the model and the error.
+    """
 
     SYSTEM = (
         "You are the eyes of a small robot. You get one camera image and a target description. "
@@ -52,11 +57,22 @@ class VLMDetector(Detector):
 
     def __init__(self, llm: LLM):
         self.llm = llm
+        self.errors = 0
+        self.last_error = ""
 
     def detect(self, frame, target):
         if frame.jpeg is None:
-            raise RuntimeError("vision.backend='vlm' needs real camera frames (robot.kind='http')")
-        out = parse_json(self.llm.chat(self.SYSTEM, f"Target: {target}", frame.jpeg, json_mode=True))
+            raise RuntimeError(
+                "vision.backend='vlm' reads real camera frames, and the simulator has none. "
+                "Use --robot http --url http://<robot-ip> for the VLM backend, or --vision sim with the simulator."
+            )
+        try:
+            reply = self.llm.chat(self.SYSTEM, f"Target: {target}", frame.jpeg, json_mode=True)
+        except Exception as e:  # model down, timeout, bad HTTP: this frame is simply "not seen"
+            self.errors += 1
+            self.last_error = f"{type(e).__name__}: {e}"
+            return Detection()
+        out = parse_json(reply)
         if not out.get("found"):
             return Detection()
         try:
@@ -86,7 +102,12 @@ class VisionAgent:
     def step(self, frame: Frame) -> Detection:
         for m in self.bus.receive(self.name, "goal"):
             self.target = m.data["target_en"]
+        before = getattr(self.detector, "errors", 0)
         det = self.detector.detect(frame, self.target)
+        if getattr(self.detector, "errors", 0) > before:
+            # report a failing model once, not on every frame, then carry on looking
+            self.bus.send(self.name, "all", "note",
+                          text=f"vision model call failed ({self.detector.last_error}); treating the frame as not seen")
         if det.seen and det.confidence < self.cfg.min_confidence:
             det = Detection()  # too unsure to steer on
         self.bus.send(self.name, "navigator", "observation", **asdict(det))

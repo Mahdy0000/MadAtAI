@@ -83,6 +83,40 @@ def make_llm(cfg: LLMCfg) -> LLM:
     return table[cfg.provider](cfg) if cfg.provider != "mock" else MockLLM()
 
 
+def resolve_llm(cfg: LLMCfg) -> tuple[LLM, list[str]]:
+    """Pick the backend to run with, and say plainly what happened.
+
+    With provider = "ollama" the backend is checked once, before the run: if Ollama is not running
+    or the model is not pulled, this returns MockLLM (offline, rule-based) plus a note explaining
+    what to install. A missing model therefore never stops the demo: the agents fall back and the
+    run still finishes. Returns (llm, notes); notes are for the user, not for the agents.
+    """
+    if cfg.provider == "mock":
+        return MockLLM(), []
+    if cfg.provider != "ollama":
+        return make_llm(cfg), []
+
+    from .streaming import missing_models, ollama_models  # imported here: streaming is only needed for this check
+
+    where = (cfg.base_url or "http://localhost:11434").rstrip("/")
+    try:
+        installed = ollama_models(cfg.base_url)
+    except OSError as e:
+        return MockLLM(), [
+            f"Ollama is not reachable at {where} ({type(e).__name__}). Start Ollama (open the app, or run "
+            f"`ollama serve`), then run this again. For now the agents use the offline mock backend: the run "
+            f"still works, but no real model is involved."
+        ]
+    missing = missing_models([cfg.model], installed)
+    if missing:
+        return MockLLM(), [
+            f"Ollama is running at {where}, but the model {cfg.model} is not installed. Run "
+            f"`ollama pull {cfg.model}` and try again. For now the agents use the offline mock backend: the "
+            f"run still works, but no real model is involved."
+        ]
+    return OllamaLLM(cfg), [f"using Ollama at {where}, model {cfg.model}"]
+
+
 def parse_json(text: str) -> dict:
     """Pull the first JSON object out of a model reply. Returns {} if there is none."""
     m = re.search(r"\{.*\}", text, re.S)

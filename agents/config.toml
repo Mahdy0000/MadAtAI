@@ -23,6 +23,14 @@ stop_cm = 18                  # obstacle closer than this: back off and turn
 arrive_cm = 22                # target centered and closer than this: arrived
 center_tolerance = 0.4        # |bearing| below this counts as centered (-1 left .. 1 right)
 
+[safety]
+# Hard limits enforced between the agents and the motors (sphinx1/safety.py). The robot's firmware
+# keeps its own failsafe as well; this is the laptop-side layer.
+max_pwm = 200                 # highest wheel speed the guard lets through (firmware MAX_PWM is 255)
+emergency_cm = 10.0           # forward is refused when the ultrasonic sensor reads closer than this
+max_step_s = 0.5              # longest one drive command may run (firmware failsafe is 0.6 s)
+sensor_max_age_s = 0.3        # reuse the last distance reading for this long before reading again
+
 [planner]
 max_search_turns = 12         # spin-in-place proposals before the planner forces exploring forward
 confirm_arrivals = 2          # consecutive arrival proposals needed before the task is done

@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import argparse
 import sys
+from pathlib import Path
 
 from .config import load_config
+from .robot import RobotError
 from .runner import run
 
 
@@ -30,8 +32,21 @@ def main(argv: list[str] | None = None) -> int:
     if a.vision: cfg.vision.backend = a.vision
     if a.max_steps: cfg.run.max_steps = a.max_steps
 
-    res = run(a.task, cfg, seed=a.seed, verbose=not a.quiet)
+    if a.config and a.config != "config.toml" and not Path(a.config).exists():
+        print(f"error: no config file at {a.config}", file=sys.stderr)
+        return 2
+    if a.config == "config.toml" and not Path("config.toml").exists():
+        print("note: no config.toml in this folder, using the built-in defaults "
+              "(run from the agents/ folder to use the repo's config.toml)", file=sys.stderr)
+
+    try:
+        res = run(a.task, cfg, seed=a.seed, verbose=not a.quiet)
+    except (ValueError, RobotError) as e:  # bad combination of options, or the robot is not there
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     print(f"\n{'SUCCESS' if res.success else 'FAILED'}: {res.reason} after {res.steps} steps. Target: {res.goal.get('target_en')}")
+    if res.safety_vetoes:
+        print(f"safety: refused {res.safety_vetoes} unsafe command(s) during this run")
     return 0 if res.success else 1
 
 

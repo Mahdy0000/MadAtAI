@@ -48,6 +48,15 @@ class PlannerCfg:
 
 
 @dataclass
+class SafetyCfg:
+    """Hard limits enforced between the agents and the motors. See sphinx1/safety.py."""
+    max_pwm: int = 200            # highest wheel speed the guard lets through (firmware MAX_PWM is 255)
+    emergency_cm: float = 10.0    # forward is refused when the ultrasonic sensor reads closer than this
+    max_step_s: float = 0.5       # longest one drive command may run (firmware failsafe is 0.6 s)
+    sensor_max_age_s: float = 0.3 # reuse the last distance reading for this long before reading again
+
+
+@dataclass
 class RunCfg:
     max_steps: int = 300
 
@@ -77,6 +86,7 @@ class Config:
     llm: LLMCfg = field(default_factory=LLMCfg)
     vision: VisionCfg = field(default_factory=VisionCfg)
     navigator: NavigatorCfg = field(default_factory=NavigatorCfg)
+    safety: SafetyCfg = field(default_factory=SafetyCfg)
     planner: PlannerCfg = field(default_factory=PlannerCfg)
     run: RunCfg = field(default_factory=RunCfg)
     council: CouncilCfg = field(default_factory=CouncilCfg)
